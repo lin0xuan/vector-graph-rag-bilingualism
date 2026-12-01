@@ -1,7 +1,7 @@
-"""Resumable 1,000-question Chinese no-Jev evaluation.
+"""Resumable 50-question Chinese no-Jev evaluation.
 
-Reuses exactly the historical light 50 double + 50 triple questions. Runtime
-pipeline and model budgets match the Jev 20-question run; only sample size changes.
+Reuses a frozen CRUD sample of 25 double-document and 25 triple-document questions.
+Runtime pipeline and model budgets match the Jev 20-question run; only sample size changes.
 """
 import argparse
 from collections import Counter

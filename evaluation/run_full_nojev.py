@@ -109,8 +109,10 @@ def run_dataset(name, out, questions, docs, hippo_triples):
     print(name, "HippoRAG triplets", matched, "/", len(passages), flush=True)
     snap_file = out / "snapshot.json"
     if not snap_file.exists():
-        snap = pipe.build(passages, extract_triplets=False, triplets={k: v["triplets"] for k, v in triplet_rows.items()})
-        snap_file.write_text(json.dumps({"snapshot": snap}, ensure_ascii=False), encoding="utf-8")
+        snap = pipe.build_or_resume(passages, extract_triplets=False, triplets={k: v["triplets"] for k, v in triplet_rows.items()})
+        temporary = snap_file.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps({"snapshot": snap}, ensure_ascii=False), encoding="utf-8")
+        os.replace(temporary, snap_file)
     pipe.snapshot = json.loads(snap_file.read_text(encoding="utf-8"))["snapshot"]
     done = {x["qid"]: x for x in saved}
     for i, q in enumerate(questions, 1):

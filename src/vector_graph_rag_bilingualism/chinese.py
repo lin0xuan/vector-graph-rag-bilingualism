@@ -314,10 +314,21 @@ class ChinesePipeline:
             slots, state["evidence"], passages, trace, ranked_ids=candidates)
         return any((e.passage_id, e.slot_id, e.start, e.end) not in previous for e in extra)
 
+    def _begin_rerank_query(self, question):
+        seen = set()
+        for reranker in (self.reranker, self.relation_reranker):
+            if reranker is None or id(reranker) in seen:
+                continue
+            seen.add(id(reranker))
+            begin = getattr(reranker, "begin_query", None)
+            if begin is not None:
+                begin(question)
+
     def _retrieve(self, question):
         if not isinstance(question, str) or not question.strip():
             raise ValueError("Question is required")
         snapshot, records = self._load()  # Strict validation precedes all model requests.
+        self._begin_rerank_query(question)
         trace = Trace()
         manifest, _ = self.store.load(snapshot)
         failures = [e for e in manifest["telemetry"] if e.get("stage") == "extraction" and e.get("status") == "failed"]

@@ -51,7 +51,7 @@ uv run vgrag-bi --config examples/zh-jev.json --env-file .env verify-index
 uv run vgrag-bi --config examples/zh-jev.json --env-file .env query '你的问题'
 ```
 
-不提供 `reranker` 的旧中文配置继续使用固定生成模型，避免在没有 Jev 凭证时暗中切换服务。模型、服务端点和 Jev 固定版本均纳入查询配置指纹；凭证值不进入清单或日志。
+CLI 在中文配置未写 `reranker`、且未设置 `"use_jev": false` 时，默认连接 Typesafe 的 `jev-1.13.0`。缺少密钥会直接失败，不会悄悄改回生成式筛选。只有显式关闭 `use_jev`，或评测脚本不经过 CLI、直接构造管道时，关系筛选才继续使用生成模型。模型、服务端点和 Jev 固定版本均纳入查询配置指纹；凭证值不进入清单或日志。
 
 ## 验收与本轮对照边界
 

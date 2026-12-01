@@ -24,6 +24,64 @@ def test_selective_reranker_limits_remote_calls_per_query():
     assert reranker.rank("q2", ["a", "b", "c"]) == [2, 1, 0]
 
 
+def test_one_user_question_shares_budget_and_reserves_the_passage_call():
+    class Delegate:
+        def __init__(self): self.calls = []
+        def identity(self): return {"provider": "fixture"}
+        def rank(self, question, texts): self.calls.append(("passages", question)); return list(reversed(range(len(texts))))
+        def rank_relations(self, question, texts): self.calls.append(("relations", question)); return list(reversed(range(len(texts))))
+
+    delegate = Delegate()
+    reranker = SelectiveReranker(delegate, min_candidates=3, max_calls_per_query=1)
+    reranker.begin_query("谁负责审批，期限多久？")
+    assert reranker.rank_relations("谁负责审批，期限多久？", ["关系"] * 4) == [0, 1, 2, 3]
+    assert reranker.rank_relations("谁负责审批", ["关系"] * 4) == [0, 1, 2, 3]
+    assert reranker.rank_relations("期限多久", ["关系"] * 4) == [0, 1, 2, 3]
+    assert reranker.rank("谁负责审批，期限多久？", ["段落"] * 4) == [3, 2, 1, 0]
+    assert delegate.calls == [("passages", "谁负责审批，期限多久？")]
+    wider = Delegate()
+    budget = SelectiveReranker(wider, min_candidates=3, max_calls_per_query=2)
+    budget.begin_query("q")
+    assert budget.rank_relations("q", ["关系"] * 4) == [3, 2, 1, 0]
+    assert budget.rank_relations("问点", ["关系"] * 4) == [0, 1, 2, 3]
+    assert budget.rank("q", ["段落"] * 4) == [3, 2, 1, 0]
+    assert wider.calls == [("relations", "q"), ("passages", "q")]
+
+
+def test_on_demand_http_reranker_scores_passages_without_relation_fallback(tmp_path):
+    from helpers import FakeEmbedding, FakeModel, corpus
+    from vector_graph_rag_bilingualism import ChinesePipeline, SnapshotStore
+
+    class HTTP:
+        def __init__(self): self.calls = []
+        def identity(self): return {"provider": "compatible-http"}
+        def rank(self, question, texts):
+            self.calls.append(question)
+            return list(reversed(range(len(texts))))
+
+    http = HTTP()
+    selective = SelectiveReranker(http, min_candidates=1, max_calls_per_query=1)
+    model = FakeModel()
+    original = model.call
+
+    def call(task, data, trace):
+        if task == "extract" and "张某" in data["text"]:
+            return {"relations": [{"subject": "张某", "predicate": "负责", "object": "审批", "quote": data["text"]}]}
+        return original(task, data, trace)
+
+    model.call = call
+    pipeline = ChinesePipeline(SnapshotStore(tmp_path), "zh", FakeEmbedding(), model, local_search=True,
+                               reranker=selective, relation_reranker=selective)
+    pipeline.build(corpus(), resume=False)
+    result = pipeline.query("谁负责审批，期限多久？")
+    assert result.status == "complete"
+    assert http.calls == ["谁负责审批，期限多久？"]
+    assert not any(event.get("stage") == "relation_rerank" and event.get("status") == "fallback"
+                   for event in result.trace.events)
+    assert any(event.get("stage") == "passage_rerank" and event.get("status") == "success"
+               for event in result.trace.events)
+
+
 def test_defaults_and_no_cross_service_credentials(monkeypatch):
     official = resolve_service()
     gateway = resolve_service(service="jevhub")

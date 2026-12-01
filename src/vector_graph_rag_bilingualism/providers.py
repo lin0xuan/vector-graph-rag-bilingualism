@@ -1,6 +1,7 @@
 """Explicit remote adapters. Construction never makes a request."""
 import json
 import os
+import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -112,34 +113,74 @@ class Reranker:
             raise ProviderError("Reranker must return each candidate once")
         return indices
 
+    def rank_relations(self, question, texts):
+        # The compatible endpoint scores any candidate text. Relations use the same call.
+        return self.rank(question, texts)
+
 
 class SelectiveReranker:
-    """Use a remote reranker only when the candidate pool justifies its cost."""
+    """Use a remote reranker only when the candidate pool justifies its cost.
+
+    ``begin_query`` opens one user-question budget. Slot text and the later
+    passage scoring share that budget; a different string does not reset it.
+    Until passage scoring runs, the last call stays reserved for passages.
+    Without ``begin_query``, a changed question string still starts a new budget.
+    """
     def __init__(self, delegate, *, min_candidates=48, max_calls_per_query=1):
         if min_candidates < 1 or max_calls_per_query < 1:
             raise ValueError("Selective reranker limits must be positive")
         self.delegate = delegate
         self.min_candidates = min_candidates
         self.max_calls_per_query = max_calls_per_query
-        self._question = None
-        self._calls = 0
+        self._local = threading.local()
 
     def identity(self):
         return {"mode": "on-demand", "delegate": self.delegate.identity(),
                 "min_candidates": self.min_candidates,
                 "max_calls_per_query": self.max_calls_per_query}
 
-    def _use(self, question, texts):
-        if question != self._question:
-            self._question, self._calls = question, 0
-        if len(texts) < self.min_candidates or self._calls >= self.max_calls_per_query:
+    def _state(self):
+        state = self._local
+        if not hasattr(state, "calls"):
+            state.calls = 0
+            state.question = None
+            state.scope = None
+            state.passage_ranked = False
+        return state
+
+    def begin_query(self, question):
+        state = self._state()
+        state.scope = question
+        state.question = question
+        state.calls = 0
+        state.passage_ranked = False
+
+    def _use(self, question, texts, *, for_passages):
+        state = self._state()
+        if state.scope is None and question != state.question:
+            state.question = question
+            state.calls = 0
+            state.passage_ranked = False
+        if len(texts) < self.min_candidates:
             return False
-        self._calls += 1
+        limit = self.max_calls_per_query
+        if not for_passages and not state.passage_ranked:
+            limit = max(0, limit - 1)
+        if state.calls >= limit:
+            return False
+        state.calls += 1
         return True
 
     def rank(self, question, texts):
-        return self.delegate.rank(question, texts) if self._use(question, texts) else list(range(len(texts)))
+        use = self._use(question, texts, for_passages=True)
+        if len(texts) >= self.min_candidates:
+            self._state().passage_ranked = True
+        if not use:
+            return list(range(len(texts)))
+        return self.delegate.rank(question, texts)
 
     def rank_relations(self, question, texts):
-        return (self.delegate.rank_relations(question, texts)
-                if self._use(question, texts) else list(range(len(texts))))
+        if not self._use(question, texts, for_passages=False):
+            return list(range(len(texts)))
+        method = getattr(self.delegate, "rank_relations", None) or self.delegate.rank
+        return method(question, texts)

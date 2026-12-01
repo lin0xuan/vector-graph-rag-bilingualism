@@ -1,7 +1,7 @@
 """Resumable 1,000-question Chinese no-Jev evaluation.
 
-Reuses exactly the historical light 50 double + 50 triple questions. Runtime
-pipeline and model budgets match the Jev 20-question run; only sample size changes.
+Reuses the full frozen CRUD sample: 500 double-document and 500 triple-document questions.
+Runtime pipeline and model budgets match the Jev 20-question run; only sample size changes.
 """
 import argparse
 from collections import Counter
@@ -163,7 +163,7 @@ def execute(args):
         base.atomic(args.output/'run-state.json',{'status':status,'pid':os.getpid(),'updated_unix':time.time(),
             'process_started_unix':started,'target':1000,'generated':len(generated),'graded':len(graded)})
     try:
-        print(f'Validated frozen snapshot {snapshot}; 100 questions (50 double + 50 triple); Jev disabled; workers={args.workers}.',flush=True)
+        print(f'Validated frozen snapshot {snapshot}; 1000 questions (500 double + 500 triple); Jev disabled; workers={args.workers}.',flush=True)
         state('prepared' if args.prepare_only else 'running')
         if not args.prepare_only:
             with ThreadPoolExecutor(max_workers=args.workers) as pool:

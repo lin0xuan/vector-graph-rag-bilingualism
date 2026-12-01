@@ -216,3 +216,56 @@ def test_english_copies_vectors_preserves_source_and_checks_existing_target(tmp_
     assert target_content == before
     assert new_store.current('en') == result['snapshot']
     assert store.current('en') == sid
+
+
+def test_english_build_drops_partial_collections_and_can_resume(tmp_path, monkeypatch):
+    from vector_graph_rag_bilingualism import IntegrityError, Passage
+    from vector_graph_rag_bilingualism import english as english_mod
+
+    present = set()
+    client = Mock()
+    client.has_collection.side_effect = lambda name: name in present
+    client.drop_collection.side_effect = lambda name: present.discard(name)
+    built = {"ok": False, "attempts": 0}
+
+    def dump(_client, name):
+        if not built["ok"]:
+            return [{"id": "stale", "vector": [0.2, 0.4]}] if name in present else []
+        if name == "p":
+            return [{"id": "p1", "vector": [0.2, 0.4]}]
+        return [{"id": name, "vector": [0.2, 0.4]}]
+
+    def rebuild(*_args, **_kwargs):
+        built["attempts"] += 1
+        present.update(["e", "r", "p"])
+        if built["attempts"] == 1:
+            raise IntegrityError("snapshot write failed")
+        built["ok"] = True
+
+    monkeypatch.setattr(english_mod, "dump_collection", dump)
+    monkeypatch.setattr(english_mod, "collection_hashes", lambda _client, names: {name: "h" for name in names})
+    monkeypatch.setitem(sys.modules, "vector_graph_rag.models", SimpleNamespace(Document=lambda **kwargs: SimpleNamespace(**kwargs)))
+    upstream = SimpleNamespace(
+        _store=SimpleNamespace(client=client, entity_collection="e", relation_collection="r", passage_collection="p"),
+        settings=SimpleNamespace(model_dump=lambda **kwargs: {}),
+        rebuild_documents=rebuild,
+    )
+    store = SnapshotStore(tmp_path)
+    pipe = EnglishUpstreamPipeline(upstream, store, "en")
+    passage = Passage("p1", "s", "Alice leads.", "en", "s")
+    with pytest.raises(IntegrityError):
+        pipe.build([passage])
+    assert present == set()
+    # A crashed attempt can leave collections without an active snapshot.
+    present.update(["e", "r", "p"])
+    built["ok"] = False
+    snapshot = pipe.build_or_resume([passage], extract_triplets=False)
+    assert store.current("en") == snapshot
+    assert built["attempts"] == 2
+    assert pipe.build_or_resume([passage], extract_triplets=False) == snapshot
+    assert built["attempts"] == 2
+    with pytest.raises(ValueError, match="fresh"):
+        pipe.build([passage])
+    assert present == {"e", "r", "p"}
+    with pytest.raises(ValueError, match="active snapshot"):
+        pipe.discard_unsnapshotted_collections()
